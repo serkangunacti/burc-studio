@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { closeDb, getDb } from '../src/db/client';
 import { publications as publicationsTable, type PublicationFormat } from '../src/db/schema';
 import { missingPosts, renderDay, type RenderDayResult } from '../src/lib/automation/render-job';
@@ -198,17 +198,15 @@ async function main() {
     const targetOnly = values.only || process.env.RENDER_ONLY;
     const result: RenderDayResult = { rendered: [], kept: [], failures: [] };
 
-    // Günlük tam (part 0) horoscope, tarot, haftalık (weekly) ve TikTok satırları artık paylaşılmıyor; tüm günler yalnızca Instagram 4 Element Reels paylaşılır.
+    // Günlük tam (part 0) horoscope, tarot ve haftalık (weekly) videolar artık paylaşılmıyor; tüm günler yalnızca 4 Element (Instagram Reels + TikTok) paylaşılır.
     await db
       .delete(publicationsTable)
       .where(
         and(
           eq(publicationsTable.date, date),
+          inArray(publicationsTable.kind, ['horoscope', 'tarot', 'weekly']),
+          eq(publicationsTable.part, 0),
           inArray(publicationsTable.status, ['ready', 'approved', 'failed', 'expired']),
-          or(
-            and(inArray(publicationsTable.kind, ['horoscope', 'tarot', 'weekly']), eq(publicationsTable.part, 0)),
-            eq(publicationsTable.format, 'tiktok'),
-          ),
         ),
       );
 
@@ -241,7 +239,7 @@ async function main() {
           ];
 
           const existingRows = (await listPublications(db, date)).filter((row) => row.postId === horoscopePost.id && row.part > 0);
-          const formats: PublicationFormat[] = ['reels'];
+          const formats: PublicationFormat[] = ['reels', ...(settings.automation.tiktok.enabled ? ['tiktok' as const] : [])];
 
           for (const el of elements) {
             if (targetOnly && targetOnly !== `element-${el.key}`) continue;
@@ -258,17 +256,45 @@ async function main() {
             const oldElement = groupRows.find((r) => r.format === 'reels');
             const allFormatsExist = formats.every((fmt) => groupRows.some((r) => r.format === fmt));
             const hasFailed = groupRows.some((r) => r.status === 'failed');
-            const oldValid =
-              !hasFailed &&
-              allFormatsExist &&
+            const videoStillValid = Boolean(
               oldElement?.media.videoUrl &&
               typeof oldElement.media.durationSeconds === 'number' &&
               oldElement.media.durationSeconds > 0 &&
               oldElement.media.durationSeconds <= MAX_REELS_MP4_SECONDS &&
-              availableVideoUrls.has(oldElement.media.videoUrl);
+              availableVideoUrls.has(oldElement.media.videoUrl),
+            );
+            const oldValid = !hasFailed && allFormatsExist && videoStillValid;
 
             if (oldValid && !forceRender && !targetOnly) {
-              log(`Element Reels zaten mevcut ve geçerli: ${el.name} (${oldElement.media.videoUrl})`);
+              log(`Element Reels zaten mevcut ve geçerli: ${el.name} (${oldElement!.media.videoUrl})`);
+              result.kept.push(`element-${el.key}`);
+              continue;
+            }
+
+            if (!hasFailed && videoStillValid && !allFormatsExist && !forceRender && !targetOnly) {
+              for (const fmt of formats) {
+                if (groupRows.some((r) => r.format === fmt)) continue;
+                await savePublication(
+                  db,
+                  date,
+                  {
+                    postId: horoscopePost.id,
+                    kind: 'horoscope',
+                    audience: 'kadin',
+                    format: fmt,
+                    part: el.part,
+                    scheduledAt: istanbulInstant(date, scheduledTime),
+                    caption: `${el.name} Günlük Burç Yorumları ✨\n\n${el.hook}\n\n#burç #${el.key}grubu #astroloji #burçlar`,
+                  },
+                  {
+                    videoUrl: oldElement!.media.videoUrl!,
+                    durationSeconds: oldElement!.media.durationSeconds,
+                    isAiGenerated: oldElement!.media.isAiGenerated ?? true,
+                    partCount: 1,
+                  },
+                );
+              }
+              log(`Element Reels mevcut video ile eksik platforma eklendi: ${el.name} (${oldElement!.media.videoUrl})`);
               result.kept.push(`element-${el.key}`);
               continue;
             }

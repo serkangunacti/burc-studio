@@ -123,7 +123,7 @@ export async function dayReadinessError(deps: AutomationDeps, date: DateKey): Pr
   const expected = planPublications(date, posts, settings.automation).filter((item) => item.format !== 'carousel');
   const hasElements = rows.some((row) => row.part > 0);
   if (hasElements) {
-    const formats: ('reels')[] = ['reels'];
+    const formats: ('reels' | 'tiktok')[] = ['reels', ...(settings.automation.tiktok.enabled ? ['tiktok' as const] : [])];
     for (const fmt of formats) {
       for (const part of [1, 2, 3, 4]) {
         if (!rows.some((row) => row.format === fmt && row.part === part)) return 'Günün beklenen element video paylaşımları eksik.';
@@ -176,10 +176,9 @@ async function loadTelegram(deps: AutomationDeps): Promise<{ client: TelegramCli
   return { client: createTelegramClient(decryptSecret(integration.secretEncrypted, deps.integrationsKey), deps.fetch), chatId: settings.automation.telegramChatId, automation: settings.automation };
 }
 
-type BufferService = 'instagram';
+type BufferService = 'tiktok' | 'instagram';
 
-async function loadBuffer(deps: AutomationDeps, _service: BufferService = 'instagram'): Promise<{ client: BufferClient; channelId: string }> {
-  void _service;
+async function loadBuffer(deps: AutomationDeps, service: BufferService = 'tiktok'): Promise<{ client: BufferClient; channelId: string }> {
   const integration = await getIntegration(deps.db, 'buffer');
   if (!integration) throw new Error('Buffer bağlı değil. Ayarlar → Otomatik paylaşım bölümünden Buffer API anahtarını gir.');
   let token = decryptSecret(integration.secretEncrypted, deps.integrationsKey);
@@ -196,6 +195,7 @@ async function loadBuffer(deps: AutomationDeps, _service: BufferService = 'insta
     initialRateLimits: integration.account.rateLimits,
     onRateLimits: (limits) => saveBufferRateLimits(deps.db, limits),
   });
+  if (service === 'tiktok') return { client, channelId: integration.account.id };
   // Instagram kanalı ilk kullanımda Buffer hesabından bulunur ve saklanır.
   const cached = await getIntegration(deps.db, 'buffer_instagram');
   if (cached) return { client, channelId: cached.account.id };
@@ -304,7 +304,7 @@ export async function handleTelegramUpdate(deps: AutomationDeps, update: Telegra
       return;
     }
     if (command === '/shorts') {
-      await client.sendMessage(from, 'YouTube Shorts paylaşımı durduruldu; yalnızca Instagram paylaşılıyor.');
+      await client.sendMessage(from, 'YouTube Shorts paylaşımı durduruldu; yalnızca Instagram ve TikTok paylaşılıyor.');
       return;
     }
     if (command === '/hemen') {
@@ -317,7 +317,7 @@ export async function handleTelegramUpdate(deps: AutomationDeps, update: Telegra
           const detail = result.errors.length > 0 ? `\n\n⚠️ Hatalar:\n${result.errors.map((e) => `• ${escapeHtml(e)}`).join('\n')}` : '';
           await client.sendMessage(
             from,
-            `🚀 <b>${result.published} paylaşım için hemen paylaşım tetiklendi!</b>\n\n• Gönderiler Instagram\'a sırayla aktarılıyor.\n• Tamamlandıkça "📤 Paylaşıldı" bildirimi gelecektir.${detail}`,
+            `🚀 <b>${result.published} paylaşım için hemen paylaşım tetiklendi!</b>\n\n• Gönderiler Instagram ve TikTok\'a sırayla aktarılıyor.\n• Tamamlandıkça "📤 Paylaşıldı" bildirimi gelecektir.${detail}`,
           );
         }
       } catch (error) {
@@ -383,7 +383,7 @@ export async function handleTelegramUpdate(deps: AutomationDeps, update: Telegra
       const detail = result.errors.length > 0 ? `\n\n⚠️ Hatalar:\n${result.errors.map((e) => `• ${escapeHtml(e)}`).join('\n')}` : '';
       await client.sendMessage(
         chatId,
-        `🚀 <b>${result.published} paylaşım için hemen paylaşım tetiklendi!</b>\n\n• Gönderiler Instagram\'a sırayla aktarılıyor.\n• Tamamlandıkça "📤 Paylaşıldı" bildirimi gelecektir.${detail}`,
+        `🚀 <b>${result.published} paylaşım için hemen paylaşım tetiklendi!</b>\n\n• Gönderiler Instagram ve TikTok\'a sırayla aktarılıyor.\n• Tamamlandıkça "📤 Paylaşıldı" bildirimi gelecektir.${detail}`,
       );
       if (query.message?.message_id) await refreshDayMessage(deps, targetDate, query.message.message_id);
     } catch (err) {
@@ -522,16 +522,16 @@ async function createCarousel(deps: AutomationDeps, instagram: InstagramClient, 
 }
 
 
-// Instagram Reels Buffer üzerinden gider: gönderi paylaşım saatinde "şimdi paylaş" olarak açılır ve durumu izlenir.
+// TikTok ve Instagram Reels Buffer üzerinden gider: gönderi paylaşım saatinde "şimdi paylaş" olarak açılır ve durumu izlenir.
 async function publishViaBuffer(deps: AutomationDeps, row: PublicationRow, service: BufferService): Promise<Published> {
-  const label = 'Instagram Reels';
+  const label = service === 'tiktok' ? 'TikTok' : 'Instagram Reels';
   if (row.publishAttemptedAt) throw new Error(`${label}: önceki Buffer oluşturma isteğinin sonucu belirsiz. Kopya paylaşımı önlemek için durduruldu; Buffer'daki gönderi kontrol edilmeli.`);
   const buffer = await loadBuffer(deps, service);
   const share = async () => {
     if (!row.media.videoUrl) throw new Error(`${label} videosu yok`);
     await markBufferSubmission(deps.db,row.id,deps.now());
     try {
-      return await buffer.client.shareVideoNow({ channelId: buffer.channelId, text: row.caption, videoUrl: row.media.videoUrl, instagramReel: true, isAiGenerated: true });
+      return await buffer.client.shareVideoNow({ channelId: buffer.channelId, text: row.caption, videoUrl: row.media.videoUrl, instagramReel: service === 'instagram', isAiGenerated: true });
     } catch(error) {
       if (error instanceof BufferError && (error.rateLimited || (!error.retryable && !error.outcomeUnknown))) {
         await markBufferSubmission(deps.db,row.id,null);
@@ -569,7 +569,7 @@ async function publishViaBuffer(deps: AutomationDeps, row: PublicationRow, servi
 export async function publishPublication(deps: AutomationDeps, id: string): Promise<PublishOutcome> {
   const now = deps.now();
   const current = await getPublication(deps.db, id);
-  if (!current || current.format === 'tiktok') return 'ignored';
+  if (!current) return 'ignored';
   const safetyError = videoSafetyError(current);
   if (safetyError) { await markFailed(deps.db, id, safetyError); return 'failed'; }
   if (current.date === IMMEDIATE_APPROVAL_DATE && current.media.immediateApprovalDate !== IMMEDIATE_APPROVAL_DATE) return 'ignored';
@@ -605,9 +605,11 @@ export async function publishPublication(deps: AutomationDeps, id: string): Prom
 
   try {
     const { silent, ...result } =
-      row.format === 'reels'
-        ? await publishViaBuffer(deps, row, 'instagram')
-        : await publishToInstagram(deps, row);
+      row.format === 'tiktok'
+        ? await publishViaBuffer(deps, row, 'tiktok')
+        : row.format === 'reels'
+          ? await publishViaBuffer(deps, row, 'instagram')
+          : await publishToInstagram(deps, row);
     await markPublished(deps.db, id, result, deps.now());
     if (!silent) {
       const link = result.permalink ? ` · <a href="${escapeHtml(result.permalink)}">gör</a>` : '';
@@ -718,7 +720,7 @@ export async function automationStatus(deps: AutomationDeps): Promise<Automation
       .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
     instagram = { username: instagramRow.account.username, expiresAt: instagramRow.expiresAt?.toISOString() ?? null, publishing };
   }
-  const tiktok: AutomationStatus['tiktok'] = null;
+  let tiktok: AutomationStatus['tiktok'] = null;
   let instagramReels: AutomationStatus['instagramReels'] = null;
   const youtube: AutomationStatus['youtube'] = null;
   let bufferRateLimits = bufferRow?.account.rateLimits ?? [];
@@ -731,11 +733,17 @@ export async function automationStatus(deps: AutomationDeps): Promise<Automation
       catch (error) { discoveryError = error instanceof Error ? error.message : String(error); }
     }
     try {
-      const channels = instagramChannelId ? await client.channelStates([instagramChannelId]) : [];
+      const channelIds = [
+        bufferRow.account.id,
+        ...(instagramChannelId ? [instagramChannelId] : []),
+      ];
+      const channels = await client.channelStates(channelIds);
       const checked = (channel:typeof channels[number]) => ({channel:channel.name,ok:!channel.isQueuePaused,error:channel.isQueuePaused ? "Buffer'da kanal kuyruğu duraklatılmış" : null});
-      instagramReels = channels[0] ? checked(channels[0]) : {channel:null,ok:false,error:discoveryError ?? 'Instagram Reels kanalı bağlı değil'};
+      tiktok = {...checked(channels[0]),enabled:settings.automation.tiktok.enabled};
+      instagramReels = channels[1] ? checked(channels[1]) : {channel:null,ok:false,error:discoveryError ?? 'Instagram Reels kanalı bağlı değil'};
     } catch(error) {
       const checked = {ok:false,error:error instanceof Error ? error.message : String(error)};
+      tiktok = {channel:bufferRow.account.username,enabled:settings.automation.tiktok.enabled,...checked};
       instagramReels = {channel:bufferInstagramRow?.account.username ?? null,...checked};
     }
     bufferRateLimits = [...client.rateLimits()];
@@ -757,6 +765,12 @@ export function describeStatus(status: AutomationStatus): string {
         : `Paylaşım izni ❌ ${escapeHtml(instagram.publishing.error)}`,
     );
   }
+  const { tiktok } = status;
+  lines.push(
+    tiktok
+      ? `TikTok (Buffer): ${escapeHtml(tiktok.channel ?? '?')} · ${tiktok.ok ? '✅' : `❌ ${escapeHtml(tiktok.error ?? '')}`}${tiktok.enabled ? '' : ' · paylaşım kapalı'}`
+      : 'TikTok (Buffer): ❌ bağlı değil',
+  );
   lines.push(status.renderTrigger ? 'Hazırlık tetikleyicisi (GitHub): ✅' : 'Hazırlık tetikleyicisi (GitHub): ❌ bağlı değil · yedek zamanlama kullanılıyor');
   lines.push(status.instagramReels ? `Instagram Reels (Buffer): ${escapeHtml(status.instagramReels.channel ?? '?')} · ${status.instagramReels.ok ? '✅' : `❌ ${escapeHtml(status.instagramReels.error ?? '')}`}` : 'Instagram Reels (Buffer): ❌ bağlı değil');
   for (const limit of status.bufferRateLimits) {
@@ -767,22 +781,15 @@ export function describeStatus(status: AutomationStatus): string {
 }
 
 export async function connectBuffer(deps: AutomationDeps, apiKey: string): Promise<{ channel: string }> {
-  const [channel] = await createBufferClient(apiKey, deps.fetch).channels('instagram');
-  if (!channel) throw new BufferError("Buffer hesabında bağlı Instagram kanalı bulunamadı. Önce Buffer'da Instagram'ı bağla.", false);
-  const encrypted = encryptSecret(apiKey, deps.integrationsKey);
+  const [channel] = await createBufferClient(apiKey, deps.fetch).tiktokChannels();
+  if (!channel) throw new BufferError("Buffer hesabında bağlı TikTok kanalı bulunamadı. Önce Buffer'da TikTok'u bağla.", false);
   await saveIntegration(deps.db, {
     id: 'buffer',
-    secretEncrypted: encrypted,
+    secretEncrypted: encryptSecret(apiKey, deps.integrationsKey),
     account: { id: channel.id, username: channel.name },
     expiresAt: null,
   });
-  await saveIntegration(deps.db, {
-    id: 'buffer_instagram',
-    secretEncrypted: encrypted,
-    account: { id: channel.id, username: channel.name },
-    expiresAt: null,
-  });
-  await saveSettings(deps.db, { automation: { tiktok: { enabled: false } } });
+  await saveSettings(deps.db, { automation: { tiktok: { enabled: true } } });
   return { channel: channel.name };
 }
 

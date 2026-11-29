@@ -48,7 +48,7 @@ function harness(db: Db, now: Date) {
     return { body: {} };
   });
   const buffer = vi.fn((query: string): unknown => {
-    if (query.includes('ChannelStates')) return {data:{c0:{id:'ig-buf',name:'kozmikarkan',displayName:null,isQueuePaused:false}}};
+    if (query.includes('ChannelStates')) return {data:{c0:{id:'tt-1',name:'kozmikarkan',displayName:null,isQueuePaused:false},c1:{id:'ig-buf',name:'kozmikarkan',displayName:null,isQueuePaused:false}}};
     if (query.includes('createPost')) return { data: { createPost: { post: { id: 'buf-1' } } } };
     if (query.includes('account')) return { data: { account: { organizations: [{ id: 'org' }] } } };
     if (query.includes('channels(')) return { data: { channels: [{ id: 'tt-1', name: 'kozmikarkan', displayName: null, service: 'tiktok' }, { id: 'ig-buf', name: 'kozmikarkan', displayName: null, service: 'instagram' }, { id: 'yt-buf', name: 'kozmikarkan', displayName: null, service: 'youtube' }] } };
@@ -551,19 +551,19 @@ describe('durum', () => {
     expect(status.telegram).toMatchObject({webhookOk:false,lastError:expect.stringContaining('Telegram unavailable')});
     expect(status.instagram?.publishing.ok).toBe(true);
   });
-  it('yalnız Instagram Reels sağlığını Buffer üzerinden kontrol eder; ölü TikTok veya YouTube kanalını sorgulamaz', async () => {
-    await saveIntegration(db,{id:'buffer',secretEncrypted:encryptSecret('BUF',KEY),account:{id:'tt-dead',username:'kozmikarkan'},expiresAt:null});
+  it('TikTok ve Instagram Reels sağlığını tek Buffer çağrısında kontrol eder; YouTube kanalını sorgulamaz', async () => {
+    await saveIntegration(db,{id:'buffer',secretEncrypted:encryptSecret('BUF',KEY),account:{id:'tt-1',username:'kozmikarkan'},expiresAt:null});
     await saveSettings(db,{automation:{tiktok:{enabled:true}}});
     await saveIntegration(db,{id:'buffer_instagram',secretEncrypted:encryptSecret('BUF',KEY),account:{id:'ig-buf',username:'kozmikarkan'},expiresAt:null});
     await saveIntegration(db,{id:'buffer_youtube',secretEncrypted:encryptSecret('BUF',KEY),account:{id:'yt-buf',username:'kozmikarkan'},expiresAt:null});
     const {deps,buffer,bufferCalls}=harness(db,new Date('2026-09-29T00:00:00Z'));
-    buffer.mockImplementationOnce(()=>({data:{c0:{id:'ig-buf',name:'kozmikarkan',displayName:null,isQueuePaused:true}}}));
+    buffer.mockImplementationOnce(()=>({data:{c0:{id:'tt-1',name:'kozmikarkan',displayName:null,isQueuePaused:false},c1:{id:'ig-buf',name:'kozmikarkan',displayName:null,isQueuePaused:true}}}));
     const status=await automationStatus(deps);
+    expect(status.tiktok).toEqual({channel:'kozmikarkan',enabled:true,ok:true,error:null});
     expect(status.instagramReels).toEqual({channel:'kozmikarkan',ok:false,error:"Buffer'da kanal kuyruğu duraklatılmış"});
-    expect(status.tiktok).toBeNull();
     expect(status.youtube).toBeNull();
     expect(bufferCalls()).toHaveLength(1);
-    expect(bufferCalls()[0].params).toEqual({i0:{id:'ig-buf'}});
+    expect(bufferCalls()[0].params).toEqual({i0:{id:'tt-1'},i1:{id:'ig-buf'}});
   });
   it('webhook, sohbet kaydı ve paylaşım kotasını raporlar; /durum komutu aynı raporu gönderir', async () => {
     await connectAll(db);
@@ -588,44 +588,44 @@ describe('durum', () => {
   });
 });
 
-describe('Buffer (Instagram Reels)', () => {
+describe('TikTok (Buffer)', () => {
   it.each([502, 200])('Buffer oluşturma sonucu belirsizse (%s) elle yeniden denemede kopya gönderi açmaz', async (status) => {
-    const reels = await seedReelsDay();
-    const { deps, buffer, bufferCalls } = harness(db, new Date('2026-09-29T19:00:05Z'));
+    const tiktok = await seedTikTokDay();
+    const { deps, buffer, bufferCalls } = harness(db, new Date('2026-09-29T07:15:05Z'));
     const normalFetch = deps.fetch;
     deps.fetch = async (url, init) => String(url).startsWith('https://api.buffer.com') && String(init?.body).includes('createPost') ? Response.json({ errors: [{ message: 'Upstream timeout' }] }, { status }) : normalFetch(url, init);
-    expect(await publishPublication(deps, reels.id)).toBe('failed');
-    expect((await getPublication(db, reels.id))?.publishAttemptedAt).not.toBeNull();
-    await db.update(publications).set({ status: 'approved', attempts: 0 }).where(eq(publications.id, reels.id));
+    expect(await publishPublication(deps, tiktok.id)).toBe('failed');
+    expect((await getPublication(db, tiktok.id))?.publishAttemptedAt).not.toBeNull();
+    await db.update(publications).set({ status: 'approved', attempts: 0 }).where(eq(publications.id, tiktok.id));
     deps.fetch = normalFetch;
-    expect(await publishPublication(deps, reels.id)).toBe('failed');
+    expect(await publishPublication(deps, tiktok.id)).toBe('failed');
     expect(buffer.mock.calls).toHaveLength(0);
     expect(bufferCalls()).toHaveLength(0);
   });
 
   it('kota reddinde oluşturma işaretini temizler; kota yenilenince güvenle gönderir', async () => {
-    const reels = await seedReelsDay();
+    const tiktok = await seedTikTokDay();
     const { deps } = harness(db, new Date('2026-09-29T07:15:05Z'));
     const normalFetch = deps.fetch;
     deps.fetch = async (url, init) => String(url).startsWith('https://api.buffer.com') ? Response.json({ errors: [{ message: 'Rate limit' }] }, { status: 429, headers: { 'Retry-After': '900' } }) : normalFetch(url, init);
-    await expect(publishPublication(deps, reels.id)).rejects.toMatchObject({ afterSeconds: 900 });
-    expect((await getPublication(db, reels.id))?.publishAttemptedAt).toBeNull();
+    await expect(publishPublication(deps, tiktok.id)).rejects.toMatchObject({ afterSeconds: 900 });
+    expect((await getPublication(db, tiktok.id))?.publishAttemptedAt).toBeNull();
     deps.fetch = normalFetch;
-    expect(await publishPublication(deps, reels.id)).toBe('published');
+    expect(await publishPublication(deps, tiktok.id)).toBe('published');
   });
 
   it('kota beklemesi yayın penceresini aşarsa askıda bırakmadan nedenini kaydeder', async () => {
-    const reels = await seedReelsDay();
-    const { deps } = harness(db, new Date('2026-09-29T19:00:05Z'));
+    const tiktok = await seedTikTokDay();
+    const { deps } = harness(db, new Date('2026-09-29T07:15:05Z'));
     const normalFetch = deps.fetch;
     deps.fetch = async (url, init) => String(url).startsWith('https://api.buffer.com') ? Response.json({}, { status: 429, headers: { 'Retry-After': '2592000' } }) : normalFetch(url, init);
-    expect(await publishPublication(deps, reels.id)).toBe('failed');
-    expect((await getPublication(db, reels.id))?.error).toContain('kota');
+    expect(await publishPublication(deps, tiktok.id)).toBe('failed');
+    expect((await getPublication(db, tiktok.id))?.error).toContain('kota');
   });
 
   it('son kota isteğiyle kabul edilen gönderiyi sonraki güne kadar takip eder ve yeniden oluşturmaz', async () => {
-    const reels = await seedReelsDay();
-    const { deps, bufferCalls, telegramCalls, enqueue } = harness(db, new Date('2026-09-29T19:00:05Z'));
+    const tiktok = await seedTikTokDay();
+    const { deps, bufferCalls, telegramCalls, enqueue } = harness(db, new Date('2026-09-29T07:15:05Z'));
     const fetchNormally = deps.fetch;
     deps.fetch = async (url, init) => {
       const response = await fetchNormally(url, init);
@@ -635,18 +635,18 @@ describe('Buffer (Instagram Reels)', () => {
       }
       return response;
     };
-    await expect(publishPublication(deps, reels.id)).rejects.toMatchObject({ name: 'RetryLater', afterSeconds: 43200 });
-    expect(await getPublication(db, reels.id)).toMatchObject({ status: 'approved', remoteId: 'buf-1' });
+    await expect(publishPublication(deps, tiktok.id)).rejects.toMatchObject({ name: 'RetryLater', afterSeconds: 43200 });
+    expect(await getPublication(db, tiktok.id)).toMatchObject({ status: 'approved', remoteId: 'buf-1' });
     expect(telegramCalls().some((call) => String(call.params.text).includes('Paylaşılamadı'))).toBe(false);
-    deps.now = () => new Date('2026-09-30T19:00:06Z');
+    deps.now = () => new Date('2026-09-30T07:15:06Z');
     await runMaintenance(deps);
-    expect(enqueue.mock.calls).toEqual([[reels.id, { delaySeconds: 0, retentionSeconds: 86400 }]]);
+    expect(enqueue.mock.calls).toEqual([[tiktok.id, { delaySeconds: 0, retentionSeconds: 86400 }]]);
     deps.fetch = fetchNormally;
-    expect(await publishPublication(deps, reels.id)).toBe('published');
+    expect(await publishPublication(deps, tiktok.id)).toBe('published');
     expect(bufferCalls().filter((call) => call.path === 'createPost')).toHaveLength(1);
   });
 
-  async function seedReelsDay() {
+  async function seedTikTokDay() {
     await connectAll(db);
     const { deps } = harness(db, new Date('2026-09-29T00:00:00Z'));
     expect(await connectBuffer(deps, 'BUFFER-KEY')).toEqual({ channel: 'kozmikarkan' });
@@ -656,64 +656,63 @@ describe('Buffer (Instagram Reels)', () => {
       await savePublication(db, DATE, item, { videoUrl: 'https://blob.test/r.mp4', durationSeconds: 100, partCount: 1 });
     }
     await approveDay(db, DATE);
-    return (await listPublications(db, DATE)).find((row) => row.format === 'reels')!;
+    return (await listPublications(db, DATE)).find((row) => row.format === 'tiktok')!;
   }
 
-  it('bağlanınca Instagram Buffer kanalını kaydeder, anahtarı şifreler ve TikTok u kapalı tutar', async () => {
-    const reels = await seedReelsDay();
-    expect(reels.scheduledAt.toISOString()).toBe('2026-09-29T07:15:00.000Z');
-    expect(await getIntegration(db, 'buffer')).toMatchObject({ account: { id: 'ig-buf', username: 'kozmikarkan' } });
-    expect(await getIntegration(db, 'buffer_instagram')).toMatchObject({ account: { id: 'ig-buf', username: 'kozmikarkan' } });
+  it('bağlanınca TikTok kanalını kaydeder, anahtarı şifreler ve TikTok paylaşımını açar', async () => {
+    const tiktok = await seedTikTokDay();
+    expect(tiktok.scheduledAt.toISOString()).toBe('2026-09-29T07:15:00.000Z');
+    expect(await getIntegration(db, 'buffer')).toMatchObject({ account: { id: 'tt-1', username: 'kozmikarkan' } });
     expect((await getIntegration(db, 'buffer'))?.secretEncrypted).not.toContain('BUFFER-KEY');
-    expect((await getSettings(db)).automation.tiktok.enabled).toBe(false);
+    expect((await getSettings(db)).automation.tiktok.enabled).toBe(true);
   });
 
   it('saatinde videoyu Buffer ile hemen paylaşır; işlenirken bekler, gönderilince bağlantıyı kaydeder ve bir kez paylaşır', async () => {
-    const reels = await seedReelsDay();
+    const tiktok = await seedTikTokDay();
     const { deps, buffer, bufferCalls } = harness(db, new Date('2026-09-29T07:15:05Z'));
     buffer
       .mockImplementationOnce(() => ({ data: { createPost: { post: { id: 'buf-1' } } } }))
       .mockImplementationOnce(() => ({ data: { post: { id: 'buf-1', status: 'sending', externalLink: null, error: null } } }))
-      .mockImplementationOnce(() => ({ data: { post: { id: 'buf-1', status: 'sent', externalLink: 'https://www.instagram.com/reel/abc/', error: null } } }));
-    await expect(publishPublication(deps, reels.id)).rejects.toMatchObject({ name: 'RetryLater', afterSeconds: 300 });
+      .mockImplementationOnce(() => ({ data: { post: { id: 'buf-1', status: 'sent', externalLink: 'https://www.tiktok.com/@kozmikarkan/video/9', error: null } } }));
+    await expect(publishPublication(deps, tiktok.id)).rejects.toMatchObject({ name: 'RetryLater', afterSeconds: 300 });
     expect(bufferCalls()[0].params).toMatchObject({
-      input: { channelId: 'ig-buf', text: reels.caption, mode: 'shareNow', assets: [{ video: { url: 'https://blob.test/r.mp4' } }] },
+      input: { channelId: 'tt-1', text: tiktok.caption, mode: 'shareNow', assets: [{ video: { url: 'https://blob.test/r.mp4' } }] },
     });
-    expect(await getPublication(db, reels.id)).toMatchObject({ status: 'approved', remoteId: 'buf-1' });
+    expect(await getPublication(db, tiktok.id)).toMatchObject({ status: 'approved', remoteId: 'buf-1' });
 
-    expect(await publishPublication(deps, reels.id)).toBe('published');
+    expect(await publishPublication(deps, tiktok.id)).toBe('published');
     expect(bufferCalls().filter((call) => call.path === 'createPost')).toHaveLength(1);
-    expect(await getPublication(db, reels.id)).toMatchObject({ status: 'published', permalink: 'https://www.instagram.com/reel/abc/' });
-    expect(await publishPublication(deps, reels.id)).toBe('ignored');
+    expect(await getPublication(db, tiktok.id)).toMatchObject({ status: 'published', permalink: 'https://www.tiktok.com/@kozmikarkan/video/9' });
+    expect(await publishPublication(deps, tiktok.id)).toBe('ignored');
   });
 
   it('Buffer gönderisi uzun süre işlenirken deneme sayısına değil geçen süreye göre bekler', async () => {
-    const reels = await seedReelsDay();
+    const tiktok = await seedTikTokDay();
     const sending = () => ({ data: { post: { id: 'buf-1', status: 'sending', externalLink: null, error: null } } });
     const early = harness(db, new Date('2026-09-29T07:20:00Z'));
     early.buffer.mockImplementation((query) => (query.includes('createPost') ? { data: { createPost: { post: { id: 'buf-1' } } } } : sending()));
-    await db.update(publications).set({ attempts: 50 }).where(eq(publications.id, reels.id));
-    await expect(publishPublication(early.deps, reels.id)).rejects.toMatchObject({ name: 'RetryLater' });
+    await db.update(publications).set({ attempts: 50 }).where(eq(publications.id, tiktok.id));
+    await expect(publishPublication(early.deps, tiktok.id)).rejects.toMatchObject({ name: 'RetryLater' });
     const late = harness(db, new Date('2026-09-29T11:16:00Z'));
     late.buffer.mockImplementation(sending);
-    expect(await publishPublication(late.deps, reels.id)).toBe('failed');
-    expect((await getPublication(db, reels.id))?.error).toBe('Instagram Reels paylaşımı zamanında tamamlanmadı (Buffer durumu: sending)');
+    expect(await publishPublication(late.deps, tiktok.id)).toBe('failed');
+    expect((await getPublication(db, tiktok.id))?.error).toBe('TikTok paylaşımı zamanında tamamlanmadı (Buffer durumu: sending)');
   });
 
   it.each([['07:35:00', 600], ['08:00:00', 900]] as const)('uzun bekleyişte sorguları seyrekleştirir (%s)', async (clock, seconds) => {
-    const reels = await seedReelsDay();
-    await db.update(publications).set({ remoteId: 'buf-existing' }).where(eq(publications.id, reels.id));
+    const tiktok = await seedTikTokDay();
+    await db.update(publications).set({ remoteId: 'buf-existing' }).where(eq(publications.id, tiktok.id));
     const { deps, buffer, bufferCalls } = harness(db, new Date(`2026-09-29T${clock}Z`));
     buffer.mockImplementation(() => ({ data: { post: { id: 'buf-existing', status: 'sending', externalLink: null, error: null } } }));
-    await expect(publishPublication(deps, reels.id)).rejects.toMatchObject({ name: 'RetryLater', afterSeconds: seconds });
+    await expect(publishPublication(deps, tiktok.id)).rejects.toMatchObject({ name: 'RetryLater', afterSeconds: seconds });
     expect(bufferCalls().some((call) => call.path === 'createPost')).toBe(false);
-    expect(await getPublication(db, reels.id)).toMatchObject({ status: 'approved', remoteId: 'buf-existing' });
+    expect(await getPublication(db, tiktok.id)).toMatchObject({ status: 'approved', remoteId: 'buf-existing' });
   });
 
   it('kota yanıtını entegrasyon anahtarını ve kanal kimliğini değiştirmeden saklar', async () => {
-    const reels = await seedReelsDay();
+    const tiktok = await seedTikTokDay();
     const before = await getIntegration(db, 'buffer');
-    const { deps } = harness(db, new Date('2026-09-29T19:00:05Z'));
+    const { deps } = harness(db, new Date('2026-09-29T07:15:05Z'));
     const fetchNormally = deps.fetch;
     deps.fetch = async (url, init) => {
       const response = await fetchNormally(url, init);
@@ -723,55 +722,57 @@ describe('Buffer (Instagram Reels)', () => {
       }
       return response;
     };
-    expect(await publishPublication(deps, reels.id)).toBe('published');
+    expect(await publishPublication(deps, tiktok.id)).toBe('published');
     const after = await getIntegration(db, 'buffer');
     expect(after?.secretEncrypted).toBe(before?.secretEncrypted);
-    expect(after?.account.id).toBe('ig-buf');
-    expect(after?.account.rateLimits).toEqual([{ windowSeconds: 2592000, limit: 3000, remaining: 2000, resetsAt: '2026-09-29T19:10:05.000Z' }]);
+    expect(after?.account.id).toBe('tt-1');
+    expect(after?.account.rateLimits).toEqual([{ windowSeconds: 2592000, limit: 3000, remaining: 2000, resetsAt: '2026-09-29T07:25:05.000Z' }]);
   });
 
   it('429 alınca deneme sayısı yüksek olsa da aynı gönderiyi Retry-After süresince bekletir', async () => {
-    const reels = await seedReelsDay();
-    await db.update(publications).set({ remoteId: 'buf-existing', attempts: 8 }).where(eq(publications.id, reels.id));
+    const tiktok = await seedTikTokDay();
+    await db.update(publications).set({ remoteId: 'buf-existing', attempts: 8 }).where(eq(publications.id, tiktok.id));
     const { deps } = harness(db, new Date('2026-09-29T07:20:00Z'));
     const fetchNormally = deps.fetch;
     deps.fetch = async (url, init) => String(url).startsWith('https://api.buffer.com')
       ? Response.json({ errors: [{ message: 'Too many requests' }] }, { status: 429, headers: { 'Retry-After': '900' } })
       : fetchNormally(url, init);
-    await expect(publishPublication(deps, reels.id)).rejects.toMatchObject({ name: 'RetryLater', afterSeconds: 900 });
-    expect(await getPublication(db, reels.id)).toMatchObject({ status: 'approved', remoteId: 'buf-existing' });
+    await expect(publishPublication(deps, tiktok.id)).rejects.toMatchObject({ name: 'RetryLater', afterSeconds: 900 });
+    expect(await getPublication(db, tiktok.id)).toMatchObject({ status: 'approved', remoteId: 'buf-existing' });
   });
 
   it('Buffer hata bildirirse paylaşımı başarısız yapar ve uyarır', async () => {
-    const reels = await seedReelsDay();
-    const { deps, buffer, telegramCalls } = harness(db, new Date('2026-09-29T19:00:05Z'));
+    const tiktok = await seedTikTokDay();
+    const { deps, buffer, telegramCalls } = harness(db, new Date('2026-09-29T07:15:05Z'));
     buffer
       .mockImplementationOnce(() => ({ data: { createPost: { post: { id: 'buf-1' } } } }))
       .mockImplementationOnce(() => ({ data: { post: { id: 'buf-1', status: 'error', externalLink: null, error: { message: 'Video could not be fetched' } } } }));
-    expect(await publishPublication(deps, reels.id)).toBe('failed');
-    expect((await getPublication(db, reels.id))?.error).toBe('Instagram Reels (Buffer): Video could not be fetched');
-    expect(telegramCalls().some((call) => String(call.params.text).includes('❌ Paylaşılamadı · Erkek tarot Reels'))).toBe(true);
+    expect(await publishPublication(deps, tiktok.id)).toBe('failed');
+    expect((await getPublication(db, tiktok.id))?.error).toBe('TikTok (Buffer): Video could not be fetched');
+    expect(telegramCalls().some((call) => String(call.params.text).includes('❌ Paylaşılamadı · Erkek tarot TikTok'))).toBe(true);
   });
 
-  it('durum raporunda yalnızca Instagram Reels kanalını gösterir; TikTok ve YouTube göstermez', async () => {
-    await seedReelsDay();
+  it('durum raporunda TikTok ve Instagram Reels kanallarını gösterir; YouTube göstermez', async () => {
+    await seedTikTokDay();
     const { deps } = harness(db, new Date('2026-09-29T00:00:00Z'));
     const status = await automationStatus(deps);
+    expect(status.tiktok).toEqual({ channel: 'kozmikarkan', enabled: true, ok: true, error: null });
     expect(status.instagramReels).toEqual({ channel: 'kozmikarkan', ok: true, error: null });
-    expect(status.tiktok).toBeNull();
     expect(status.youtube).toBeNull();
     const report = describeStatus(status);
+    expect(report).toContain('TikTok (Buffer): kozmikarkan · ✅');
     expect(report).toContain('Instagram Reels (Buffer): kozmikarkan · ✅');
-    expect(report).not.toContain('TikTok');
     expect(report).not.toContain('YouTube');
   });
 
-  it('kuyrukta bekleyen eski TikTok satırını paylaşmaz ve yoksayar', async () => {
-    const reels = await seedReelsDay();
-    await db.update(publications).set({ format: 'tiktok' }).where(eq(publications.id, reels.id));
-    const { deps, bufferCalls } = harness(db, new Date('2026-09-29T19:00:05Z'));
-    expect(await publishPublication(deps, reels.id)).toBe('ignored');
-    expect(bufferCalls()).toHaveLength(0);
+  it('aynı gün Instagram Reels satırını da Buffer Instagram kanalından paylaşır', async () => {
+    await seedTikTokDay();
+    const reels = (await listPublications(db, DATE)).find((row) => row.format === 'reels')!;
+    const { deps, bufferCalls } = harness(db, new Date('2026-09-29T07:15:05Z'));
+    expect(await publishPublication(deps, reels.id)).toBe('published');
+    expect(bufferCalls().find((call) => call.path === 'createPost')?.params).toMatchObject({
+      input: { channelId: 'ig-buf', mode: 'shareNow' },
+    });
   });
 
   it('görsel kısa sürede işlenirse kuyruğu beklemeden aynı teslimde paylaşır', async () => {
